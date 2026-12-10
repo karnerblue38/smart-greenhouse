@@ -1,0 +1,25 @@
+[Unit]
+Description=Smart greenhouse sensor and pairing service
+After=network.target
+
+[Service]
+Type=simple
+User=greenhouse-pi
+Group=greenhouse-pi
+SupplementaryGroups=gpio spi
+WorkingDirectory=/opt/greenhouse-pi
+ExecStart=/opt/greenhouse-pi/.venv/bin/python -B -m raspberry --config /etc/greenhouse-pi/config.toml
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+StateDirectory=greenhouse-pi
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

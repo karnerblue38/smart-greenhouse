@@ -1,0 +1,31 @@
+# Автообнаружение и сопряжение в PyQt. В identity_dir скопируйте подготовленный device.
+identity_dir = "identity"
+binding_path = "../data/pi-binding.json"
+pairing_port = 8444
+# Для прежнего режима задайте URL и ID явно.
+# server_url = "http://HOST:8000"
+# device_id = "greenhouse-01"
+sample_interval_seconds = 2.0
+request_timeout_seconds = 5.0
+retry_initial_seconds = 1.0
+retry_max_seconds = 60.0
+batch_size = 50
+
+# Путь относительно ЭТОГО файла, а не текущего каталога терминала.
+queue_path = "../data/pi-outbox.sqlite3"
+max_pending = 10000
+
+# BCM GPIO4 = физический контакт 7.
+dht_bcm = 4
+# Ручные выходы только для сопряжённого режима. LED BCM17, сервопривод BCM18.
+control_enabled = true
+spi_bus = 0
+spi_device = 0
+spi_channel = 0
+spi_speed_hz = 100000
+
+# Ключ задаётся переменной окружения GREENHOUSE_API_KEY, а не в этом файле.
+# После реальной калибровки раскомментируйте секцию и впишите свои значения:
+# [light_calibration]
+# dark_raw = ...
+# bright_raw = ...

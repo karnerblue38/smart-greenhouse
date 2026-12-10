@@ -1,0 +1,13 @@
+# Пути Raspberry Pi OS для системной службы. IP определяется по mDNS.
+identity_dir = "/etc/greenhouse-pi/device"
+binding_path = "/var/lib/greenhouse-pi/binding.json"
+queue_path = "/var/lib/greenhouse-pi/outbox.sqlite3"
+pairing_port = 8444
+sample_interval_seconds = 2.0
+dht_bcm = 4
+# Ручные выходы только для сопряжённого режима. LED BCM17, сервопривод BCM18.
+control_enabled = true
+spi_bus = 0
+spi_device = 0
+spi_channel = 0
+spi_speed_hz = 100000

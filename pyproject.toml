@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-greenhouse"
+version = "0.2.0"
+description = "Сервер, приложение PyQt и контроллер Raspberry Pi для умной теплицы"
+requires-python = ">=3.11"
+dependencies = [
+    "spake2==0.9",
+    "cryptography>=41",
+    "zeroconf>=0.47,<1",
+    "ifaddr>=0.1.7,<1",
+    "fastapi>=0.165,<1",
+    "pydantic>=2.10,<3",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "httpx2>=2,<3", "ruff>=0.9,<1"]
+desktop = ["PyQt6>=6.8,<7"]
+desktop-test = ["PyQt6>=6.8,<7", "pytest-qt>=4.4,<5"]
+raspberry = [
+    "adafruit-circuitpython-dht==4.0.12; sys_platform == 'linux'",
+    "Adafruit-Blinka==10.4.0; sys_platform == 'linux'",
+    "spidev==3.8; sys_platform == 'linux'",
+    "gpiod>=2.0.2,<3; sys_platform == 'linux'",
+]
+
+[project.scripts]
+greenhouse-server = "server.paired:main"
+greenhouse-pi = "raspberry.main:main"
+greenhouse-desktop = "desktop.main:main"
+
+[tool.setuptools.packages.find]
+include = ["greenhouse_net*", "server*", "raspberry*", "desktop*"]
+
+[tool.setuptools.package-data]
+desktop = ["assets/*.webp", "assets/Onest.ttf", "assets/Onest-OFL.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
