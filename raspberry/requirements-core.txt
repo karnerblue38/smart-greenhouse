@@ -1,4 +1,5 @@
-# RPi.GPIO должен быть доступен в системном Python.
+# GPIO Zero использует системную фабрику rpigpio на Pi 3.
+gpiozero==2.0.1
 spidev>=3.5,<4
 zeroconf>=0.47,<1
 ifaddr>=0.1.7,<1

@@ -36,7 +36,7 @@ PC и Pi подключите к одной локальной сети с DHCP 
 
 ```bash
 sudo apt update
-sudo apt install python3-venv python3-dev build-essential libgpiod-dev python3-zeroconf python3-ifaddr
+sudo apt install python3-venv python3-dev build-essential python3-rpi.gpio python3-spidev python3-zeroconf python3-ifaddr
 ls -l /dev/spidev0.0 /dev/gpiochip*
 sudo sh raspberry/deploy/install.sh /путь/к/комплекту/device
 systemctl status greenhouse-pi.service
@@ -62,17 +62,29 @@ systemctl status greenhouse-pi.service
 службу. При отсутствии настройки сохраняется режим мониторинга. Установщик не заменяет
 существующий конфиг. С явно заданным `server_url` и в режиме `--once` выходы не используются.
 
-На стенде с Python 3.13.5 проверен импорт системных RPi.GPIO и spidev.
-Установщик использует `--system-site-packages`. Если Adafruit DHT и Blinka пока
-недоступны, для проверки света и двух выходов установите базовый набор:
+### Доступ к контактам через GPIO Zero
 
-```bash
-sudo sh raspberry/deploy/install.sh --without-dht /путь/к/комплекту/device
-```
+| Линия | Класс | Назначение |
+| --- | --- | --- |
+| BCM4 | [DHT11](dht11.py) на основе `gpiozero.GPIODevice` | Получить и проверить один 40-битный кадр |
+| SPI0 CE0, CH0 | [CheckedMCP3008](adc.py) на основе `gpiozero.MCP3008` | Вернуть `raw_value` в диапазоне 0..1023 |
+| BCM17 | [gpiozero.LED](outputs.py) | Включить или выключить светодиод |
+| BCM18 | [gpiozero.AngularServo](outputs.py) | Задать угол, через секунду снять импульсы |
 
-Для новых зависимостей базового набора всё равно нужен доступ к пакетам или локальный
-кеш. Если модуля DHT нет, в замерах будут два пустых значения с причиной ошибки.
-После восстановления доступа к пакетам повторите обычную установку с тем же комплектом.
+Служба на Pi 3 выбирает для GPIO Zero фабрику `rpigpio`. Она использует системные
+пакеты `python3-rpi.gpio` и `python3-spidev`. В коде проекта все операции с контактами
+проходят через GPIO Zero. Параметры работы с SPI заданы в TOML.
+Адаптер АЦП проверяет длину ответа до преобразования. Если SPI0 недоступен,
+клиент сообщает об ошибке и не переключает контакты на программный SPI. На ПК аппаратная
+библиотека требуется только для тестов, которые используют модели контактов.
+
+Для DHT11 нужна внешняя подтяжка DATA на плате модуля или в схеме.
+Класс `DHT11` подаёт стартовый сигнал, отпускает линию, измеряет длительности
+импульсов и проверяет контрольную сумму. Если процесс вытеснен планировщиком Linux,
+часть импульсов может быть пропущена. В этом случае клиент передаёт ошибку датчика
+и продолжает читать освещение. На реальном стенде проверьте серию измерений
+под нагрузкой и движение привода. Угол в отчёте соответствует выданной команде.
+Для измерения фактического угла нужен отдельный датчик.
 
 Сверьте [подключение](../docs/HARDWARE.md). Выход BCM17 изначально выключен.
 BCM18 начинает выдавать PWM только после явной команды. При штатной остановке,
@@ -122,6 +134,7 @@ BCM18 начинает выдавать PWM только после явной �
 
 ```bash
 python -m raspberry --config raspberry/config.toml --check-config
+export GPIOZERO_PIN_FACTORY=rpigpio
 python -m raspberry --config raspberry/config.toml --once
 python -m raspberry --config raspberry/config.toml
 journalctl -u greenhouse-pi.service -n 50

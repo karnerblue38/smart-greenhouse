@@ -56,25 +56,40 @@ class GPIOOutputs(SimulatedOutputs):
     """BCM17 — светодиод, BCM18 — сигнал сервопривода проверенного стенда."""
 
     def __init__(self):
-        import RPi.GPIO as gpio
+        from gpiozero import LED, AngularServo
+        from gpiozero.exc import GPIOZeroError
 
         super().__init__()
-        self._gpio = gpio
         self._pulse: object | None = None
         self._changed = Condition(self._lock)
-        gpio.setmode(gpio.BCM)
+        self._driver_error = GPIOZeroError
         with ExitStack() as cleanup:
-            for pin in (LED_BCM, SERVO_BCM):
-                gpio.setup(pin, gpio.OUT, initial=gpio.LOW)
-                cleanup.callback(gpio.cleanup, pin)
-            self._pwm = gpio.PWM(SERVO_BCM, 50)
-            cleanup.callback(self._pwm.stop)
-            self._pwm.start(0)
+            self._led = LED(LED_BCM, initial_value=False)
+            cleanup.callback(self._led.close)
+            self._servo = AngularServo(
+                SERVO_BCM,
+                initial_angle=None,
+                min_angle=0,
+                max_angle=180,
+                min_pulse_width=0.0005,
+                max_pulse_width=0.0025,
+                frame_width=0.020,
+            )
+            cleanup.callback(self._servo.close)
             self._cleanup = cleanup.pop_all()
+
+    def apply(self, actuator: str, value: bool | int) -> None:
+        try:
+            super().apply(actuator, value)
+        except self._driver_error as error:
+            raise RuntimeError(f"Ошибка GPIO Zero: {error}") from error
 
     def _set_light(self, value: bool) -> None:
         self._light = None
-        self._gpio.output(LED_BCM, self._gpio.HIGH if value else self._gpio.LOW)
+        if value:
+            self._led.on()
+        else:
+            self._led.off()
         self._light = value
 
     def _stop_pulse(self) -> None:
@@ -83,22 +98,22 @@ class GPIOOutputs(SimulatedOutputs):
         self._pulse = None
         self._changed.notify_all()
         try:
-            self._pwm.ChangeDutyCycle(0)
+            self._servo.detach()
         except BaseException:
             # Если драйвер не смог снять заполнение, остановить генератор.
-            pwm, self._pwm = self._pwm, None
-            pwm.stop()
+            servo, self._servo = self._servo, None
+            servo.close()
             raise
 
     def _move(self, angle: int) -> None:
         if self._pulse is not None:
             raise RuntimeError("Сервопривод уже выполняет команду")
         self._angle = None
-        if self._pwm is None:
+        if self._servo is None:
             raise RuntimeError("Генератор PWM остановлен после ошибки")
         self._pulse = pulse = object()
         try:
-            self._pwm.ChangeDutyCycle(2.5 + angle / 180 * 10)
+            self._servo.angle = angle
             # На время движения разрешаем чтение состояния и аварийное отключение.
             if self._changed.wait_for(lambda: self._pulse is not pulse, timeout=1.0):
                 raise RuntimeError("Перемещение сервопривода прервано")

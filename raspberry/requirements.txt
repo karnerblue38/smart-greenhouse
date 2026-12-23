@@ -1,5 +1,2 @@
-# Устанавливать на Raspberry Pi OS; серверу и тестам GPIO-пакеты не нужны.
+# На Pi 3 системные пакеты устанавливаются по raspberry/README.md.
 -r requirements-core.txt
-adafruit-circuitpython-dht==4.0.12
-Adafruit-Blinka==10.4.0
-gpiod>=2.0.2,<3

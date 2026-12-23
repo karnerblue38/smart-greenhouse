@@ -1,6 +1,7 @@
-"""Аппаратные адаптеры. Фабрики драйверов подменяются в тестах."""
+"""Датчики на GPIO Zero. На ПК и при проверке конфигурации GPIO не открываются."""
 
 import logging
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -16,93 +17,79 @@ class DHT11Sensor:
         self._device = None
 
     def read(self) -> tuple[float, float]:
+        from gpiozero.exc import GPIOZeroError
+
         try:
             if self._device is None:
                 self._device = self._factory()
-            # Свойства библиотеки относятся к одной выборке с её внутренним кэшем.
-            temperature = self._device.temperature
-            humidity = self._device.humidity
-            if temperature is None or humidity is None:
-                raise SensorReadError("DHT11 не вернул текущие температуру и влажность")
-            return temperature, humidity
+            # Оба значения берём из одного проверенного кадра.
+            return self._device.read()
+        except ImportError as error:
+            raise ConfigurationError("Проверьте установку фабрики GPIO Zero") from error
         except NotImplementedError as error:
-            raise ConfigurationError(
-                "GPIO backend не поддерживает чтение DHT11; проверьте Blinka и libgpiod"
-            ) from error
-        except (RuntimeError, OSError) as error:
+            raise ConfigurationError("GPIO backend не поддерживает чтение DHT11") from error
+        except SensorReadError:
+            raise
+        except (GPIOZeroError, RuntimeError, OSError) as error:
             raise SensorReadError(f"DHT11: {error}") from error
 
     def close(self) -> None:
         if self._device is not None:
             device, self._device = self._device, None
-            device.exit()
+            device.close()
 
 
 class MCP3008Sensor:
-    def __init__(
-        self, factory: Callable[[], Any], *, bus: int, device: int, channel: int, speed: int
-    ):
+    def __init__(self, factory: Callable[[], Any]):
         self._factory = factory
-        self._bus, self._device, self._channel, self._speed = bus, device, channel, speed
-        self._spi = None
+        self._adc = None
 
     def read(self) -> int:
+        from gpiozero.exc import GPIOZeroError
+
         try:
-            if self._spi is None:
-                spi = self._factory()
-                try:
-                    spi.open(self._bus, self._device)
-                    spi.mode = 0
-                    spi.max_speed_hz = self._speed
-                except BaseException:
-                    spi.close()
-                    raise
-                self._spi = spi
-            data = self._spi.xfer2([1, (8 + self._channel) << 4, 0])
-            if len(data) != 3 or any(
-                type(value) is not int or not 0 <= value <= 255 for value in data
-            ):
-                raise SensorReadError("MCP3008: некорректный ответ SPI")
-            return ((data[1] & 3) << 8) | data[2]
-        except OSError as error:
+            if self._adc is None:
+                self._adc = self._factory()
+            raw = self._adc.raw_value
+            if type(raw) is not int or not 0 <= raw <= 1023:
+                raise SensorReadError("Некорректный код MCP3008")
+            return raw
+        except (GPIOZeroError, RuntimeError, OSError) as error:
             try:
                 self.close()
-            except OSError:
+            except (GPIOZeroError, RuntimeError, OSError):
                 logger.exception("Ошибка закрытия SPI после сбоя")
             raise SensorReadError(f"MCP3008/SPI: {error}") from error
 
     def close(self) -> None:
-        if self._spi is not None:
-            spi, self._spi = self._spi, None
-            spi.close()
+        if self._adc is not None:
+            adc, self._adc = self._adc, None
+            adc.close()
 
 
 def load_sensors(config: ClientConfig) -> tuple[DHT11Sensor, MCP3008Sensor]:
     try:
-        import spidev
+        from gpiozero.exc import SPISoftwareFallback
+
+        from raspberry.adc import CheckedMCP3008
+        from raspberry.dht11 import DHT11
     except ImportError as error:
-        raise ConfigurationError("Установите spidev в окружении Raspberry Pi") from error
+        raise ConfigurationError("Установите GPIO Zero из raspberry/requirements.txt") from error
 
-    def dht_factory():
+    def open_adc():
         try:
-            import adafruit_dht
-            import board
-        except (ImportError, NotImplementedError) as error:
-            raise SensorReadError(
-                "DHT11 недоступен. Проверьте adafruit-circuitpython-dht и Blinka"
-            ) from error
-        pin = getattr(board, f"D{config.dht_bcm}", None)
-        if pin is None:
-            raise SensorReadError(f"Blinka не предоставляет BCM GPIO{config.dht_bcm}")
-        return adafruit_dht.DHT11(pin, use_pulseio=False)
+            with warnings.catch_warnings():
+                # При отсутствии SPI0 не переключаем его контакты на программный SPI.
+                warnings.simplefilter("error", SPISoftwareFallback)
+                return CheckedMCP3008(
+                    channel=config.spi_channel,
+                    port=config.spi_bus,
+                    device=config.spi_device,
+                    speed=config.spi_speed_hz,
+                )
+        except SPISoftwareFallback as error:
+            raise SensorReadError("Проверьте SPI0 и доступ к группе spi") from error
+        except ImportError as error:
+            raise ConfigurationError("Проверьте установку фабрики GPIO Zero") from error
 
-    return (
-        DHT11Sensor(dht_factory),
-        MCP3008Sensor(
-            spidev.SpiDev,
-            bus=config.spi_bus,
-            device=config.spi_device,
-            channel=config.spi_channel,
-            speed=config.spi_speed_hz,
-        ),
-    )
+    return DHT11Sensor(lambda: DHT11(config.dht_bcm)), MCP3008Sensor(open_adc)

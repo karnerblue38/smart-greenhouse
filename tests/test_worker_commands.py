@@ -1,6 +1,5 @@
 """Ручные команды, повтор доставки и сбои на стороне Raspberry Pi без GPIO."""
 
-import sys
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -119,10 +118,8 @@ def test_light_and_partial_telemetry_without_dht(rig, monkeypatch):
     r = rig
     r.command.update(actuator="light", enabled=True, angle=None)
     r.worker.poll(r.stop)
-    spi = Mock()
-    spi.xfer2.return_value = [0, 1, 2]
-    monkeypatch.setitem(sys.modules, "spidev", SimpleNamespace(SpiDev=lambda: spi))
-    monkeypatch.setitem(sys.modules, "adafruit_dht", None)
+    monkeypatch.setattr("raspberry.adc.CheckedMCP3008", Mock(return_value=Mock(raw_value=258)))
+    monkeypatch.setattr("raspberry.dht11.DHT11", Mock(side_effect=OSError("no sensor")))
     collector = Collector(*load_sensors(r.config))
     client = MonitoringClient(
         collector, Uploader(r.outbox, r.transport, r.config), r.config, r.outputs

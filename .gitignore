@@ -13,3 +13,11 @@ data/
 
 owner.json
 raspberry/identity/
+
+# Реквизиты комплекта, локальные привязки и рабочие данные
+identity.json
+binding.json
+*.pem
+*.sqlite3*
+*.db
+*.docx

@@ -4,11 +4,13 @@ set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Запустите установщик от root" >&2; exit 1; }
 requirements=requirements.txt
 if [ "${1:-}" = "--without-dht" ]; then
-    requirements=requirements-core.txt
+    echo "Параметр --without-dht устарел. Оба датчика используют GPIO Zero." >&2
     shift
 fi
 [ "$#" -eq 1 ] || { echo "install.sh [--without-dht] /path/to/device" >&2; exit 2; }
-python3 -c 'import RPi.GPIO' || { echo "Установите системный драйвер RPi.GPIO" >&2; exit 2; }
+python3 -c 'from importlib.util import find_spec; raise SystemExit(not (find_spec("RPi") and find_spec("RPi.GPIO")))' || {
+    echo "Для фабрики rpigpio на Raspberry Pi 3 установите python3-rpi.gpio" >&2; exit 2;
+}
 src=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 identity=$(CDPATH= cd -- "$1" && pwd)
 app=/opt/greenhouse-pi
@@ -34,7 +36,7 @@ install -d -m 750 -o root -g greenhouse-pi "$etc"
 install -m 644 "$src"/raspberry/*.py "$app/raspberry/"
 install -m 644 "$src"/greenhouse_net/*.py "$app/greenhouse_net/"
 python3 -m venv --system-site-packages "$app/.venv"
-# Raspberry Pi OS armhf: готовые колёса для нативных spidev, gpiod и sysv_ipc.
+# Raspberry Pi OS armhf: готовые колёса для нативных зависимостей.
 # Разрядность пользовательской системы определяется dpkg даже с 64-битным ядром.
 set -- --prefer-binary --no-cache-dir
 if [ "$(dpkg --print-architecture)" = armhf ]; then

@@ -7,6 +7,7 @@ Type=simple
 User=greenhouse-pi
 Group=greenhouse-pi
 SupplementaryGroups=gpio spi
+Environment=GPIOZERO_PIN_FACTORY=rpigpio
 WorkingDirectory=/opt/greenhouse-pi
 ExecStart=/opt/greenhouse-pi/.venv/bin/python -B -m raspberry --config /etc/greenhouse-pi/config.toml
 Restart=on-failure

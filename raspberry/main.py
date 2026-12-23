@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import signal
 import sqlite3
 from contextlib import ExitStack
@@ -58,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
                 config.server_url or "автопоиск",
             )
             return 0
+        # Ручной запуск и служба на Pi 3 используют одну фабрику GPIO Zero.
+        os.environ.setdefault("GPIOZERO_PIN_FACTORY", "rpigpio")
         dht, light = load_sensors(config)
         collector = Collector(dht, light, config.light_calibration)
         queue = Outbox(config.queue_path, config.device_id, config.max_pending)
@@ -70,12 +73,14 @@ def main(argv: list[str] | None = None) -> int:
         uploader = Uploader(queue, transport, config)
         outputs = None
         if identity and config.control_enabled and not arguments.once:
+            from gpiozero.exc import GPIOZeroError
+
             from raspberry.outputs import GPIOOutputs
 
             try:
                 outputs = GPIOOutputs()
-            except (ImportError, RuntimeError) as exc:
-                raise ConfigurationError("Проверьте RPi.GPIO и доступ к BCM17/18") from exc
+            except (ImportError, RuntimeError, GPIOZeroError) as exc:
+                raise ConfigurationError("Проверьте GPIO Zero и доступ к BCM17/18") from exc
             stack.callback(outputs.close)
         client = MonitoringClient(collector, uploader, config, outputs)
         for number in (signal.SIGINT, signal.SIGTERM):

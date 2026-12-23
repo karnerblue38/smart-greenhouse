@@ -1,24 +1,25 @@
-"""Контракт ручных выходов и вызовы RPi.GPIO без подключения к плате."""
+"""Проверка настоящих классов GPIO Zero на моделях контактов."""
 
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from types import ModuleType
-from unittest.mock import Mock, call, patch
+from unittest.mock import PropertyMock, patch
 
 import pytest
+from gpiozero import LED, AngularServo, Device
+from gpiozero.exc import PinInvalidState
+from gpiozero.pins.mock import MockFactory, MockPWMPin
 
 from raspberry.outputs import GPIOOutputs, SimulatedOutputs
+
+pytestmark = pytest.mark.filterwarnings("ignore::gpiozero.exc.PWMSoftwareFallback")
 
 
 @pytest.fixture
 def gpio(monkeypatch):
-    driver = Mock(BCM=11, OUT=0, LOW=0, HIGH=1)
-    package = ModuleType("RPi")
-    package.GPIO = driver
-    monkeypatch.setitem(sys.modules, "RPi", package)
-    monkeypatch.setitem(sys.modules, "RPi.GPIO", driver)
-    return driver
+    factory = MockFactory(pin_class=MockPWMPin)
+    monkeypatch.setattr(Device, "pin_factory", factory)
+    yield factory
+    factory.close()
 
 
 @pytest.fixture
@@ -29,36 +30,37 @@ def outputs(gpio):
 
 
 def test_startup_and_cleanup_are_local_to_outputs(outputs, gpio):
-    gpio.setmode.assert_called_once_with(gpio.BCM)
-    assert gpio.setup.call_args_list == [
-        call(17, gpio.OUT, initial=gpio.LOW),
-        call(18, gpio.OUT, initial=gpio.LOW),
-    ]
-    gpio.PWM.assert_called_once_with(18, 50)
-    pwm = gpio.PWM.return_value
-    pwm.start.assert_called_once_with(0)
+    assert not gpio.pin(17).state
+    assert gpio.pin(18).frequency is None
     assert outputs.snapshot() == {"light": False, "servo_angle": None}
     outputs.apply("light", True)
+    assert gpio.pin(17).state
     assert outputs.snapshot()["light"] is True
     outputs.close()
     outputs.close()
-    assert gpio.output.call_args_list == [call(17, gpio.HIGH), call(17, gpio.LOW)]
-    pwm.ChangeDutyCycle.assert_not_called()
-    pwm.stop.assert_called_once_with()
-    assert gpio.cleanup.call_args_list == [call(18), call(17)]
+    assert not gpio.pin(17).state
+    assert outputs._led.closed and outputs._servo.closed
+    assert len(gpio.pin(18).states) == 1
     with pytest.raises(RuntimeError):
         outputs.apply("light", True)
 
 
 @pytest.mark.parametrize(("angle", "duty"), [(0, 2.5), (45, 5), (90, 7.5), (180, 12.5)])
 def test_servo_pulses_for_one_second_then_releases(outputs, gpio, angle, duty):
-    with patch.object(outputs._changed, "wait_for", return_value=False) as wait:
+    pin = gpio.pin(18)
+
+    def verify_pulse(predicate, timeout):
+        assert timeout == 1.0 and not predicate()
+        assert pin.frequency == 50
+        assert pin.state == pytest.approx(duty / 100)
+        return False
+
+    with patch.object(outputs._changed, "wait_for", side_effect=verify_pulse):
         outputs.apply("servo", angle)
-    assert wait.call_args.kwargs["timeout"] == 1.0
+    assert pin.frequency is None
     assert outputs.snapshot() == {"light": False, "servo_angle": angle}
     outputs.safe_off()
     assert outputs.snapshot() == {"light": False, "servo_angle": None}
-    assert gpio.PWM.return_value.ChangeDutyCycle.call_args_list == [call(duty), call(0)]
 
 
 @pytest.mark.parametrize(
@@ -70,8 +72,7 @@ def test_invalid_command_never_touches_outputs(outputs, gpio, actuator, value):
         with pytest.raises(ValueError):
             device.apply(actuator, value)
         assert device.snapshot() == {"light": False, "servo_angle": None}
-    gpio.output.assert_not_called()
-    gpio.PWM.return_value.ChangeDutyCycle.assert_not_called()
+    assert len(gpio.pin(17).states) == len(gpio.pin(18).states) == 1
 
 
 def test_simulation_is_independent_of_hardware():
@@ -84,18 +85,23 @@ def test_simulation_is_independent_of_hardware():
     assert device.snapshot() == {"light": False, "servo_angle": None}
     device.close()
     with pytest.raises(RuntimeError):
-        device.apply("servo", 90)
+        device.apply("light", True)
 
 
 @pytest.mark.parametrize("action", ["safe_off", "close"])
 def test_stop_interrupts_servo_and_readers_do_not_block(outputs, gpio, action):
     started = Event()
-    pwm = gpio.PWM.return_value
-    pwm.ChangeDutyCycle.side_effect = lambda duty: started.set() if duty else None
+    wait = outputs._changed.wait_for
+
+    def signal_and_wait(*args, **kwargs):
+        started.set()
+        return wait(*args, **kwargs)
+
     outputs.apply("light", True)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        moving = executor.submit(outputs.apply, "servo", 90)
+    with patch.object(outputs._changed, "wait_for", signal_and_wait), ThreadPoolExecutor(1) as pool:
+        moving = pool.submit(outputs.apply, "servo", 90)
         assert started.wait(2)
+        assert gpio.pin(18).frequency == 50
         assert outputs.snapshot() == {"light": True, "servo_angle": None}
         with pytest.raises(RuntimeError, match="уже выполняет"):
             outputs.apply("servo", 0)
@@ -103,48 +109,48 @@ def test_stop_interrupts_servo_and_readers_do_not_block(outputs, gpio, action):
         with pytest.raises(RuntimeError, match="прервано"):
             moving.result(timeout=2)
     assert outputs.snapshot() == {"light": False, "servo_angle": None}
-    assert pwm.ChangeDutyCycle.call_args_list == [call(7.5), call(0)]
+    assert gpio.pin(18).frequency is None
 
 
 def test_partial_setup_releases_only_configured_pin(gpio):
-    gpio.setup.side_effect = [None, OSError("GPIO18")]
-    with pytest.raises(OSError, match="GPIO18"):
+    with patch("gpiozero.AngularServo", side_effect=OSError("GPIO18")), pytest.raises(OSError):
         GPIOOutputs()
-    gpio.cleanup.assert_called_once_with(17)
+    with LED(17) as led:
+        assert not led.is_lit
 
 
-def test_failed_light_write_remains_unknown_and_recoverable(outputs, gpio):
-    gpio.output.side_effect = [OSError("GPIO17"), None, None]
-    with pytest.raises(OSError, match="GPIO17"):
-        outputs.apply("light", True)
+def test_failed_light_write_remains_unknown_and_recoverable(outputs):
+    with patch.object(outputs._led, "on", side_effect=PinInvalidState("GPIO17")):
+        with pytest.raises(RuntimeError, match="GPIO17"):
+            outputs.apply("light", True)
     assert outputs.snapshot()["light"] is None
     outputs.safe_off()
     assert outputs.snapshot()["light"] is False
 
 
 def test_pwm_error_releases_pin_without_claiming_angle(outputs, gpio):
-    pwm = gpio.PWM.return_value
-    pwm.ChangeDutyCycle.side_effect = [OSError("PWM"), None]
-    with pytest.raises(OSError, match="PWM"):
-        outputs.apply("servo", 90)
-    assert pwm.ChangeDutyCycle.call_args_list == [call(7.5), call(0)]
+    with patch.object(AngularServo, "angle", new_callable=PropertyMock, side_effect=OSError("PWM")):
+        with pytest.raises(OSError, match="PWM"):
+            outputs.apply("servo", 90)
+    assert gpio.pin(18).frequency is None
     assert outputs.snapshot()["servo_angle"] is None
 
 
-def test_failed_release_stops_pwm_and_blocks_false_success(outputs, gpio):
-    pwm = gpio.PWM.return_value
-    pwm.ChangeDutyCycle.side_effect = [None, OSError("PWM")]
-    with patch.object(outputs._changed, "wait_for", return_value=False), pytest.raises(OSError):
+def test_failed_release_stops_pwm_and_blocks_false_success(outputs):
+    servo = outputs._servo
+    with (
+        patch.object(outputs._changed, "wait_for", return_value=False),
+        patch.object(servo, "detach", side_effect=OSError("PWM")),
+        pytest.raises(OSError),
+    ):
         outputs.apply("servo", 90)
-    pwm.stop.assert_called_once_with()
+    assert servo.closed
     assert outputs.snapshot()["servo_angle"] is None
     with pytest.raises(RuntimeError, match="остановлен"):
         outputs.apply("servo", 0)
 
 
-def test_close_still_releases_pins_if_led_fails(outputs, gpio):
-    gpio.output.side_effect = OSError("GPIO17")
-    with pytest.raises(OSError, match="GPIO17"):
+def test_close_still_releases_pins_if_led_fails(outputs):
+    with patch.object(outputs._led, "off", side_effect=OSError("GPIO17")), pytest.raises(OSError):
         outputs.close()
-    assert gpio.cleanup.call_args_list == [call(18), call(17)]
-    gpio.PWM.return_value.stop.assert_called_once_with()
+    assert outputs._servo.closed and outputs._led.closed

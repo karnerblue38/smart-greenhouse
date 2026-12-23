@@ -22,7 +22,7 @@ from raspberry.errors import (
 )
 from raspberry.main import main
 from raspberry.outbox import Outbox
-from raspberry.sensors import DHT11Sensor, MCP3008Sensor
+from raspberry.sensors import DHT11Sensor, MCP3008Sensor, load_sensors
 from raspberry.service import MonitoringClient, Uploader
 from raspberry.transport import HTTPTransport
 from server.app.config import Settings
@@ -111,28 +111,21 @@ def test_programming_errors_are_not_disguised_as_sensor_failures():
 
 
 def test_dht_driver_reads_pair_and_releases_gpio():
-    device = Mock(temperature=24, humidity=60)
+    device = Mock(read=Mock(return_value=(24, 60)))
     factory = Mock(return_value=device)
     sensor = DHT11Sensor(factory)
     assert sensor.read() == (24, 60)
     factory.assert_called_once()
     sensor.close()
     sensor.close()
-    device.exit.assert_called_once()
+    device.close.assert_called_once()
 
 
 def test_dht_runtime_error_does_not_read_old_humidity():
-    class Device:
-        @property
-        def temperature(self):
-            raise RuntimeError("checksum test failure")
-
-        @property
-        def humidity(self):
-            raise AssertionError("Must not fetch cached humidity after failed temperature")
-
+    device = Mock(read=Mock(side_effect=RuntimeError("checksum test failure")))
     with pytest.raises(SensorReadError, match="checksum"):
-        DHT11Sensor(Device).read()
+        DHT11Sensor(lambda: device).read()
+    device.read.assert_called_once()
 
 
 def test_unsupported_gpio_backend_is_configuration_error_not_endless_sensor_retry():
@@ -149,38 +142,108 @@ def test_unsupported_gpio_backend_is_configuration_error_not_endless_sensor_retr
         (7, [0, 2, 0], 512),
     ],
 )
-def test_mcp3008_spi_commands_and_extreme_codes(channel, reply, expected):
-    spi = Mock(xfer2=Mock(return_value=reply))
-    sensor = MCP3008Sensor(lambda: spi, bus=0, device=0, channel=channel, speed=100000)
+def test_mcp3008_spi_commands_and_extreme_codes(channel, reply, expected, tmp_path, monkeypatch):
+    from gpiozero import Device
+    from gpiozero.pins.mock import MockFactory
+
+    factory = MockFactory()
+    monkeypatch.setattr(Device, "pin_factory", factory)
+    spi = Mock(bits_per_word=8, transfer=Mock(return_value=reply))
+    monkeypatch.setattr(factory, "spi", Mock(return_value=spi))
+    config = ClientConfig(
+        None, tmp_path / "queue", spi_channel=channel, spi_device=1, spi_speed_hz=123000
+    )
+    _, sensor = load_sensors(config)
     assert sensor.read() == expected
-    spi.open.assert_called_once_with(0, 0)
-    spi.xfer2.assert_called_once_with([1, (8 + channel) << 4, 0])
-    assert spi.mode == 0
-    assert spi.max_speed_hz == 100000
+    factory.spi.assert_called_once_with(shared=True, port=0, device=1)
+    spi.transfer.assert_called_once_with([1, (8 + channel) << 4, 0])
+    assert spi.clock_mode == 0
+    assert spi.rate == config.spi_speed_hz
     sensor.close()
     spi.close.assert_called_once()
 
 
 def test_spi_failure_closes_and_reopens_on_next_attempt():
-    first = Mock(xfer2=Mock(side_effect=OSError("test SPI disconnect")))
-    second = Mock(xfer2=Mock(return_value=[0, 1, 0]))
-    sensor = MCP3008Sensor(
-        Mock(side_effect=[first, second]), bus=0, device=0, channel=0, speed=100000
-    )
+    class FaultyADC:
+        closed = False
+
+        @property
+        def raw_value(self):
+            raise OSError("test SPI disconnect")
+
+        def close(self):
+            self.closed = True
+
+    first = FaultyADC()
+    second = Mock(raw_value=256)
+    sensor = MCP3008Sensor(Mock(side_effect=[first, second]))
     with pytest.raises(SensorReadError):
         sensor.read()
-    first.close.assert_called_once()
+    assert first.closed
     assert sensor.read() == 256
     sensor.close()
     second.close.assert_called_once()
 
 
-def test_spi_open_failure_releases_partial_resource():
-    spi = Mock(open=Mock(side_effect=FileNotFoundError("test spidev absent")))
-    sensor = MCP3008Sensor(lambda: spi, bus=0, device=0, channel=0, speed=100000)
+def test_spi_open_failure_releases_partial_resource(monkeypatch, tmp_path):
+    from gpiozero.exc import SPIFixedRate
+
+    class FixedSPI:
+        @property
+        def rate(self):
+            return 500000
+
+        @rate.setter
+        def rate(self, value):
+            raise SPIFixedRate("rate not supported")
+
+        close = Mock()
+
+    from gpiozero import Device
+    from gpiozero.pins.mock import MockFactory
+
+    spi = FixedSPI()
+    factory = MockFactory()
+    monkeypatch.setattr(Device, "pin_factory", factory)
+    monkeypatch.setattr(factory, "spi", Mock(return_value=spi))
+    _, sensor = load_sensors(ClientConfig(None, tmp_path / "queue"))
     with pytest.raises(SensorReadError):
         sensor.read()
     spi.close.assert_called_once()
+
+
+@pytest.mark.parametrize("reply", [[], [1], [1, 2], [0, 3, 256], [0, False, 4]])
+def test_invalid_spi_frames_are_not_light_measurements(reply, monkeypatch, tmp_path):
+    from gpiozero import Device
+    from gpiozero.pins.mock import MockFactory
+
+    spi = Mock(bits_per_word=8, transfer=Mock(return_value=reply))
+    factory = MockFactory()
+    monkeypatch.setattr(Device, "pin_factory", factory)
+    monkeypatch.setattr(factory, "spi", Mock(return_value=spi))
+    _, sensor = load_sensors(ClientConfig(None, tmp_path / "queue"))
+    with pytest.raises(SensorReadError, match="ответ SPI"):
+        sensor.read()
+    spi.close.assert_called_once()
+
+
+def test_missing_spi_never_reconfigures_gpio_for_software_transfer(monkeypatch, tmp_path):
+    import warnings
+
+    from gpiozero import Device
+    from gpiozero.exc import SPISoftwareFallback
+    from gpiozero.pins.mock import MockFactory
+
+    def fail(**kwargs):
+        warnings.warn("missing device", SPISoftwareFallback, stacklevel=2)
+        pytest.fail("unexpected software SPI")
+
+    factory = MockFactory()
+    monkeypatch.setattr(Device, "pin_factory", factory)
+    monkeypatch.setattr(factory, "spi", fail)
+    _, sensor = load_sensors(ClientConfig(None, tmp_path / "queue"))
+    with pytest.raises(SensorReadError, match="SPI0"):
+        sensor.read()
 
 
 def test_cleanup_attempts_both_sensors_even_when_one_fails():

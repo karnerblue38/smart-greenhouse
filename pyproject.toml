@@ -18,14 +18,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "httpx2>=2,<3", "ruff>=0.9,<1"]
+dev = ["gpiozero==2.0.1", "pytest>=8,<10", "httpx2>=2,<3", "ruff>=0.9,<1"]
 desktop = ["PyQt6>=6.8,<7"]
 desktop-test = ["PyQt6>=6.8,<7", "pytest-qt>=4.4,<5"]
 raspberry = [
-    "adafruit-circuitpython-dht==4.0.12; sys_platform == 'linux'",
-    "Adafruit-Blinka==10.4.0; sys_platform == 'linux'",
-    "spidev==3.8; sys_platform == 'linux'",
-    "gpiod>=2.0.2,<3; sys_platform == 'linux'",
+    "gpiozero==2.0.1",
+    "spidev>=3.5,<4; sys_platform == 'linux'",
+    "RPi.GPIO>=0.7.1; sys_platform == 'linux' and platform_machine in 'armv7l,aarch64'",
 ]
 
 [project.scripts]

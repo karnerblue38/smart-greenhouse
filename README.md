@@ -1,10 +1,17 @@
 # Умная теплица
 
-Курсовой проект: прикладное приложение для контроля температуры, влажности воздуха
-и освещённости на Raspberry Pi 3 Model B. DHT11 измеряет температуру и влажность
-воздуха, MCP3008 оцифровывает сигнал фоторезистора. Через PyQt оператор вручную
-включает светодиод BCM17 и задаёт угол сервопривода BCM18. Насос отключён.
-Автоматического регулирования нет.
+Две курсовые работы по теме «Разработка прикладного приложения для системы
+„Умная теплица“ с контролем температуры, влажности и освещения» используют одну установку.
+Программу можно проверить на ПК с имитатором Raspberry Pi.
+
+| Часть проекта | Реализация | Схемы |
+| --- | --- | --- |
+| Raspberry Pi 3 Model B | [Опрос](raspberry/collector.py), [DHT11](raspberry/dht11.py), [MCP3008](raspberry/adc.py), [выходы GPIO Zero](raspberry/outputs.py), [очередь SQLite](raspberry/outbox.py) | [Блок-схема](docs/diagrams/pi_flow.png) · [Таблицы](docs/diagrams/pi_db.png) |
+| Компьютер оператора | [PyQt6](desktop/main.py), [сопряжение](server/app/pairing.py), [FastAPI](server/app/main.py), [архив SQLite](server/app/database.py) | [Блок-схема](docs/diagrams/pc_flow.png) · [Таблицы](docs/diagrams/pc_db.png) |
+
+DHT11 измеряет температуру и влажность воздуха, MCP3008 оцифровывает сигнал
+фоторезистора. Через PyQt6 оператор включает светодиод на BCM17 и задаёт угол
+сервопривода на BCM18. Управление ручное. Насос отключён.
 
 ## Структура
 
@@ -27,11 +34,16 @@ data/           рабочая SQLite; создаётся при запуске,
 
 ## Демонстрация без Raspberry Pi
 
-На ПК с установленными зависимостями `.[desktop]` и OpenSSL выполните из корня проекта одну команду:
+Для первой проверки нужны Python 3.11+ и OpenSSL в PATH. В терминале из корня проекта
+подготовьте окружение и запустите демонстрацию (macOS или Linux).
 
 ```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[desktop]"
 .venv/bin/python demo.py
 ```
+
+При повторном запуске достаточно последней команды.
 
 Скрипт запустит сервер и имитатор на локальном интерфейсе, дождётся обнаружения
 и откроет PyQt. Имя прибора вида `demo-…` и восьмизначный код сопряжения
@@ -142,7 +154,8 @@ python -m server.paired
 ## Проверки
 
 ```bash
-python -m pytest -q
+python -m pip install -e ".[dev,desktop-test]"
+QT_QPA_PLATFORM=offscreen GREENHOUSE_TEST_MDNS=1 python -m pytest -q
 ruff check .
 ruff format --check .
 ```
